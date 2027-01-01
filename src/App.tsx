@@ -12,6 +12,7 @@ import { ReportsView } from './components/views/ReportsView';
 import { SettingsView } from './components/views/SettingsView';
 import { RoomModal } from './components/modals/RoomModal';
 import { ExpenseModal } from './components/modals/ExpenseModal';
+import { UpdateAnnouncementModal } from './components/modals/UpdateAnnouncementModal';
 import { ToastContainer } from './components/ui/Toast';
 
 export default function App() {
@@ -130,6 +131,7 @@ export default function App() {
 
       <RoomModal />
       <ExpenseModal />
+      <UpdateAnnouncementModal />
       <ToastContainer />
     </>
   );

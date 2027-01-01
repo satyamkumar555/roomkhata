@@ -107,7 +107,7 @@ export function MembersView() {
           className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold shadow-sm transition-colors"
         >
           <UserPlus className="w-4 h-4" />
-          Add Member
+          Add Offline Member
         </button>
       </div>
 
@@ -362,13 +362,18 @@ export function MembersView() {
         </div>
       )}
 
-      {/* Add Managed Member Modal */}
+      {/* Add Offline Member Modal */}
       <Modal
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add Room Member"
+        title="Add Offline Member"
       >
         <form onSubmit={handleAddMember} className="space-y-4">
+          <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+            Use this only for a roommate who hasn&apos;t installed RoomKhata yet. They will show up
+            in splits for all joined members. To let someone use their own phone, share the{' '}
+            <strong>6-digit Invite Code</strong> instead.
+          </div>
           <div>
             <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
               Member Display Name *

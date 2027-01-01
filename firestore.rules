@@ -262,6 +262,13 @@ service cloud.firestore {
       allow delete: if isRoomMember(resource.data.roomId);
     }
 
+    // 11. Remote App Update / Announcement Popup config
+    // Public single-doc GET (1 read per app launch), NO listing, NO client writes (admin updates via Firebase Console only).
+    match /appConfig/{docId} {
+      allow get: if docId == 'update';
+      allow list, create, update, delete: if false;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }
