@@ -15,6 +15,9 @@ import {
   CheckCircle2,
   Crown,
   Layers,
+  FileText,
+  LifeBuoy,
+  ChevronRight,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { useRoomData } from '../../hooks/useRoomData';
@@ -496,6 +499,41 @@ export function SettingsView() {
             <div className="text-slate-400 text-[10px] uppercase">Last Update</div>
             <div className="font-bold mt-0.5 truncate">{formatRelativeTime(lastSyncedAt)}</div>
           </div>
+        </div>
+      </section>
+
+      {/* Help & Legal */}
+      <section className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+          <LifeBuoy className="w-4 h-4 text-teal-600 dark:text-teal-400" />
+          Help & Legal
+        </div>
+        <div className="divide-y divide-slate-100 dark:divide-slate-800">
+          {[
+            { id: 'privacy', label: 'Privacy Policy', icon: ShieldCheck },
+            { id: 'terms', label: 'Terms & Conditions', icon: FileText },
+            { id: 'support', label: 'Contact / Support', icon: LifeBuoy },
+          ].map((item) => {
+            const Icon = item.icon;
+            return (
+              <a
+                key={item.id}
+                href={`/${item.id}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                  (window as any).__rkOpenLegal?.(item.id);
+                }}
+                className="flex items-center justify-between px-5 py-3.5 text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Icon className="w-4 h-4 text-slate-400" />
+                  {item.label}
+                </span>
+                <ChevronRight className="w-4 h-4 text-slate-400" />
+              </a>
+            );
+          })}
         </div>
       </section>
 

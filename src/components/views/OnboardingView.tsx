@@ -151,6 +151,45 @@ export function OnboardingView() {
         </div>
       </div>
 
+      {/* Clean Legal & Support Footer Links */}
+      <div className="mt-8 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs text-slate-300/80">
+        <a
+          href="/privacy"
+          onClick={(e) => {
+            e.preventDefault();
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            (window as any).__rkOpenLegal?.('privacy');
+          }}
+          className="hover:text-emerald-300 transition-colors"
+        >
+          Privacy Policy
+        </a>
+        <span>•</span>
+        <a
+          href="/terms"
+          onClick={(e) => {
+            e.preventDefault();
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            (window as any).__rkOpenLegal?.('terms');
+          }}
+          className="hover:text-emerald-300 transition-colors"
+        >
+          Terms & Conditions
+        </a>
+        <span>•</span>
+        <a
+          href="/support"
+          onClick={(e) => {
+            e.preventDefault();
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            (window as any).__rkOpenLegal?.('support');
+          }}
+          className="hover:text-emerald-300 transition-colors"
+        >
+          Contact / Support
+        </a>
+      </div>
+
       <Modal
         open={loginOpen}
         onClose={() => setLoginOpen(false)}
