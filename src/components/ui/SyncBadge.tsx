@@ -35,7 +35,7 @@ export function SyncBadge({ compact = false }: SyncBadgeProps) {
 
   return (
     <span
-      title="Connected live to Cloud Firestore"
+      title="Connected live to secure cloud sync"
       className="inline-flex items-center gap-1 rounded-full border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 px-2 py-1 text-[11px] font-medium"
     >
       <Wifi className="w-3 h-3" />

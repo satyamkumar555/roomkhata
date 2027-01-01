@@ -479,8 +479,8 @@ export function SettingsView() {
             <ShieldCheck className="w-4 h-4 text-teal-600 dark:text-teal-400" />
             Cloud Storage & Privacy
             <InfoTip
-              title="Cloud Firestore"
-              text="All room data is stored directly in Firebase Firestore with built-in offline cache and strict member-only security rules."
+              title="Secure Cloud Storage"
+              text="All room data is stored securely in the cloud with built-in offline cache and strict member-only access control."
             />
           </div>
         </div>
@@ -489,7 +489,7 @@ export function SettingsView() {
           <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70">
             <div className="text-slate-400 text-[10px] uppercase">Status</div>
             <div className="font-bold mt-0.5 text-emerald-600 dark:text-emerald-400">
-              {isOnline ? 'Live (Firestore)' : 'Offline Cache'}
+              {isOnline ? 'Live (Cloud Sync)' : 'Offline Cache'}
             </div>
           </div>
           <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70">

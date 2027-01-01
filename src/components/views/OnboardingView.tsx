@@ -79,7 +79,7 @@ export function OnboardingView() {
             <InfoTip
               align="right"
               title="Privacy & Storage"
-              text="All room data is stored securely in Firebase Firestore with built-in offline cache and restricted strictly to room members."
+              text="All room data is stored securely in encrypted cloud storage with built-in offline cache and restricted strictly to room members."
             />
           </div>
 
