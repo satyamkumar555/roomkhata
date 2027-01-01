@@ -21,6 +21,7 @@ import {
   CustomPeriod,
   Expense,
   ExpenseSplit,
+  JoinRequest,
   Room,
   RoomInvite,
   RoomMember,
@@ -108,6 +109,7 @@ export async function deleteRoomInFirestore(room: Room): Promise<void> {
     'settlements',
     'categories',
     'customPeriods',
+    'joinRequests',
     'roomMembers',
   ];
 
@@ -224,77 +226,181 @@ export async function lookupRemoteInvite(inviteCode: string): Promise<RoomInvite
  * Step 1: Atomic `arrayUnion` self-join on `rooms/{roomId}` with `_joinCode` verification.
  * Step 2: Now caller is a member -> read room doc, create `roomMembers` doc, update `roomInvites`.
  */
-export async function joinRemoteRoom(
+/**
+ * Submit a pending Join Request to a room's host/owner.
+ * Nobody can enter a room until the host approves!
+ */
+export async function submitJoinRequest(
   invite: RoomInvite,
-  member: RoomMember
-): Promise<{ room: Room | null; error?: string }> {
+  profile: { displayName: string; photoURL?: string; avatarColor: string }
+): Promise<{ request: JoinRequest | null; error?: string }> {
   const { db, auth } = getDbOrThrow();
   const currentUser = auth.currentUser;
   if (!currentUser) {
-    return { room: null, error: 'Authentication not ready yet. Please try again.' };
+    return { request: null, error: 'Authentication not ready yet. Please try again.' };
   }
 
-  // Always use the live Firebase Auth UID so security rules never see a stale ID
   const uid = currentUser.uid;
-  const safeMember: RoomMember = {
-    ...member,
-    id: `${invite.roomId}_${uid}`,
-    userId: uid,
+  const reqId = `${invite.roomId}_${uid}`;
+  const ts = nowIso();
+
+  const request: JoinRequest = {
+    id: reqId,
+    roomId: invite.roomId,
+    roomName: invite.roomName,
+    inviteCode: invite.inviteCode,
+    requesterUid: uid,
+    displayName: profile.displayName.trim() || 'Member',
+    photoURL: profile.photoURL,
+    avatarColor: profile.avatarColor,
+    status: 'pending',
+    createdAt: ts,
+    updatedAt: ts,
     createdBy: uid,
   };
 
-  const roomRef = doc(db, 'rooms', invite.roomId);
-  const ts = nowIso();
-
-  // STEP 1: Join atomically via arrayUnion (NO prior getDoc needed)
-  try {
-    await updateDoc(roomRef, {
-      memberIds: arrayUnion(uid),
-      _joinCode: invite.inviteCode,
-      updatedAt: ts,
-    });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Unable to join room.';
-    return { room: null, error: `Join room failed: ${msg}` };
-  }
-
-  // STEP 2: Caller is now in `memberIds` -> safely read room & create member profile
-  let roomData: Room;
-  try {
-    const roomSnap = await getDoc(roomRef);
-    if (!roomSnap.exists()) {
-      return { room: null, error: 'Room no longer exists.' };
-    }
-    roomData = roomSnap.data() as Room;
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Unable to load room.';
-    return { room: null, error: `Load room failed: ${msg}` };
-  }
-
   try {
     await setDoc(
-      doc(db, 'roomMembers', safeMember.id),
-      stripUndefined(safeMember as unknown as Record<string, unknown>),
+      doc(db, 'joinRequests', reqId),
+      stripUndefined(request as unknown as Record<string, unknown>),
       { merge: true }
     );
+    return { request };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Unable to save member.';
-    return { room: null, error: `Member profile failed: ${msg}` };
+    const msg = err instanceof Error ? err.message : 'Unable to send join request.';
+    return { request: null, error: msg };
+  }
+}
+
+export async function cancelJoinRequestInFirestore(requestId: string): Promise<void> {
+  const { db } = getDbOrThrow();
+  await deleteDoc(doc(db, 'joinRequests', requestId));
+}
+
+/**
+ * Host approves a pending join request:
+ * 1. Adds requesterUid to `rooms/{roomId}.memberIds` (host-only permission!)
+ * 2. Creates `roomMembers/{roomId}_{requesterUid}`
+ * 3. Marks `joinRequests/{req.id}` as `'approved'`
+ * 4. Updates `roomInvites/{inviteCode}` preview count & names
+ */
+export async function approveJoinRequestInFirestore(
+  req: JoinRequest,
+  room: Room,
+  currentMembers: RoomMember[]
+): Promise<void> {
+  const { db, auth } = getDbOrThrow();
+  const hostUid = auth.currentUser?.uid;
+  if (!hostUid || room.ownerId !== hostUid) {
+    throw new Error('Only the room host can approve join requests.');
   }
 
-  // STEP 3: Update invite preview metadata (best-effort)
+  const ts = nowIso();
+  const roomRef = doc(db, 'rooms', room.id);
+
+  await updateDoc(roomRef, {
+    memberIds: arrayUnion(req.requesterUid),
+    updatedAt: ts,
+  });
+
+  const newMember: RoomMember = {
+    id: `${room.id}_${req.requesterUid}`,
+    roomId: room.id,
+    userId: req.requesterUid,
+    displayName: req.displayName,
+    photoURL: req.photoURL,
+    avatarColor: req.avatarColor,
+    role: 'member',
+    joinedAt: ts,
+    active: true,
+    isManaged: false,
+    createdAt: ts,
+    updatedAt: ts,
+    createdBy: hostUid,
+  };
+
+  await setDoc(
+    doc(db, 'roomMembers', newMember.id),
+    stripUndefined(newMember as unknown as Record<string, unknown>),
+    { merge: true }
+  );
+
+  await updateDoc(doc(db, 'joinRequests', req.id), {
+    status: 'approved',
+    updatedAt: ts,
+  });
+
+  // Update invite preview metadata (best-effort)
   try {
-    const updatedNames = Array.from(new Set([...(invite.memberNames ?? []), safeMember.displayName]));
-    await updateDoc(doc(db, 'roomInvites', invite.inviteCode), {
-      memberNames: updatedNames,
-      memberCount: roomData.memberIds?.length ?? updatedNames.length,
+    const activeNames = Array.from(
+      new Set([
+        ...currentMembers.filter((m) => m.active).map((m) => m.displayName),
+        req.displayName,
+      ])
+    );
+    await updateDoc(doc(db, 'roomInvites', room.inviteCode), {
+      memberNames: activeNames,
+      memberCount: Math.max(activeNames.length, room.memberIds.length + 1),
       updatedAt: ts,
     });
   } catch {
     // Non-critical preview update
   }
+}
 
-  return { room: roomData };
+export async function rejectJoinRequestInFirestore(requestId: string): Promise<void> {
+  const { db } = getDbOrThrow();
+  await updateDoc(doc(db, 'joinRequests', requestId), {
+    status: 'rejected',
+    updatedAt: nowIso(),
+  });
+}
+
+export function subscribeToRoomJoinRequests(
+  roomId: string,
+  onChange: (requests: JoinRequest[]) => void
+): Unsubscribe {
+  const { db } = getDbOrThrow();
+  const q = query(
+    collection(db, 'joinRequests'),
+    where('roomId', '==', roomId),
+    where('status', '==', 'pending')
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items = snapshot.docs
+        .map((d) => d.data() as JoinRequest)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      onChange(items);
+    },
+    () => {
+      onChange([]);
+    }
+  );
+}
+
+export function subscribeToMyJoinRequests(
+  userId: string,
+  onChange: (requests: JoinRequest[]) => void
+): Unsubscribe {
+  const { db } = getDbOrThrow();
+  const q = query(
+    collection(db, 'joinRequests'),
+    where('requesterUid', '==', userId)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items = snapshot.docs
+        .map((d) => d.data() as JoinRequest)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      onChange(items);
+    },
+    () => {
+      onChange([]);
+    }
+  );
 }
 
 export interface RoomRealtimeCallbacks {

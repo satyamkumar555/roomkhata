@@ -31,6 +31,7 @@ import { InfoTip } from '../ui/InfoTip';
 export function DashboardView() {
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const openExpenseModal = useAppStore((s) => s.openExpenseModal);
+  const pendingJoinRequests = useAppStore((s) => s.pendingJoinRequests);
 
   const {
     activeRoom,
@@ -202,6 +203,28 @@ export function DashboardView() {
           </div>
         </div>
       </div>
+
+      {/* Pending Join Request Alert (Host Only) */}
+      {pendingJoinRequests.length > 0 && (
+        <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 rounded-2xl p-4 flex items-center justify-between gap-3">
+          <div>
+            <div className="text-xs font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">
+              Join Approval Needed ({pendingJoinRequests.length})
+            </div>
+            <div className="text-sm font-semibold text-slate-900 dark:text-white mt-0.5">
+              {pendingJoinRequests[0].displayName} wants to join this room
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab('members')}
+            className="inline-flex items-center gap-1 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shrink-0"
+          >
+            Review
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Pending settlement callout */}
       {summary.instructions.length > 0 && (

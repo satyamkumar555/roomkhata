@@ -17,6 +17,7 @@ export type CollectionName =
   | 'rooms'
   | 'roomMembers'
   | 'roomInvites'
+  | 'joinRequests'
   | 'expenses'
   | 'expenseSplits'
   | 'settlements'
@@ -66,6 +67,19 @@ export interface RoomInvite extends BaseRecord {
   memberCount: number;
   memberNames: string[];
   active: boolean;
+}
+
+export type JoinRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface JoinRequest extends BaseRecord {
+  roomId: string;
+  roomName: string;
+  inviteCode: string;
+  requesterUid: string;
+  displayName: string;
+  photoURL?: string;
+  avatarColor: string;
+  status: JoinRequestStatus;
 }
 
 export interface RoomMember extends BaseRecord {

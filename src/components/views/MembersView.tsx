@@ -9,10 +9,12 @@ import {
   LogOut,
   Share2,
   Shield,
+  Clock,
+  X,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { useRoomData } from '../../hooks/useRoomData';
-import { formatDisplayDate } from '../../utils/date';
+import { formatDisplayDate, formatEditTimestamp } from '../../utils/date';
 import { formatCurrency } from '../../utils/money';
 import { Avatar } from '../ui/Avatar';
 import { Modal } from '../ui/Modal';
@@ -24,6 +26,9 @@ export function MembersView() {
   const removeMember = useAppStore((s) => s.removeMember);
   const leaveRoom = useAppStore((s) => s.leaveRoom);
   const addToast = useAppStore((s) => s.addToast);
+  const pendingJoinRequests = useAppStore((s) => s.pendingJoinRequests);
+  const approveJoinRequest = useAppStore((s) => s.approveJoinRequest);
+  const rejectJoinRequest = useAppStore((s) => s.rejectJoinRequest);
 
   const { activeRoom, isOwner, activeMembers, members, summary, user, currency } = useRoomData();
 
@@ -157,6 +162,61 @@ export function MembersView() {
           </div>
         </div>
       </div>
+
+      {/* Host-only Pending Join Requests */}
+      {isOwner && pendingJoinRequests.length > 0 && (
+        <div className="bg-amber-50 dark:bg-amber-950/40 rounded-2xl border-2 border-amber-300 dark:border-amber-700 overflow-hidden shadow-sm">
+          <div className="px-4 sm:px-5 py-3 border-b border-amber-200 dark:border-amber-800 flex items-center justify-between">
+            <h2 className="text-sm font-bold text-amber-900 dark:text-amber-200 flex items-center gap-2">
+              <Clock className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+              Pending Approval ({pendingJoinRequests.length})
+            </h2>
+          </div>
+          <div className="divide-y divide-amber-200/70 dark:divide-amber-800/70">
+            {pendingJoinRequests.map((req) => (
+              <div
+                key={req.id}
+                className="px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <Avatar
+                    name={req.displayName}
+                    color={req.avatarColor}
+                    photoURL={req.photoURL}
+                    size="md"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                      {req.displayName}
+                    </div>
+                    <div className="text-[11px] text-amber-800/80 dark:text-amber-300/80">
+                      Requested {formatEditTimestamp(req.createdAt)}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void approveJoinRequest(req)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs transition-colors"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    Approve
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void rejectJoinRequest(req.id)}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 hover:bg-rose-50 text-xs font-semibold transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    Decline
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Active Members List */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden">

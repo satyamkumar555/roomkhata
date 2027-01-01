@@ -36,6 +36,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const openExpenseModal = useAppStore((s) => s.openExpenseModal);
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
+  const pendingJoinCount = useAppStore((s) => s.pendingJoinRequests.length);
 
   const { rooms, activeRoom, user, activeMembers } = useRoomData();
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -149,7 +150,11 @@ export function AppShell({ children }: { children: ReactNode }) {
               >
                 <Icon className="w-4 h-4 shrink-0" />
                 <span>{item.label}</span>
-                {item.id === 'members' && activeMembers.length > 0 && (
+                {item.id === 'members' && pendingJoinCount > 0 ? (
+                  <span className="ml-auto text-[11px] font-bold px-2 py-0.5 rounded-full bg-rose-500 text-white animate-pulse">
+                    {pendingJoinCount}
+                  </span>
+                ) : item.id === 'members' && activeMembers.length > 0 ? (
                   <span
                     className={`ml-auto text-[11px] font-bold px-2 py-0.5 rounded-full ${
                       active
@@ -159,7 +164,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   >
                     {activeMembers.length}
                   </span>
-                )}
+                ) : null}
               </button>
             );
           })}
@@ -338,11 +343,16 @@ export function AppShell({ children }: { children: ReactNode }) {
                   }`}
                 >
                   <div
-                    className={`p-1 rounded-xl transition-colors ${
+                    className={`relative p-1 rounded-xl transition-colors ${
                       active ? 'bg-teal-50 dark:bg-teal-950/60' : ''
                     }`}
                   >
                     <Icon className="w-5 h-5" />
+                    {item.id === 'members' && pendingJoinCount > 0 && (
+                      <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center">
+                        {pendingJoinCount}
+                      </span>
+                    )}
                   </div>
                   <span className="text-[10px] font-semibold leading-none">{item.shortLabel}</span>
                 </button>

@@ -6,6 +6,7 @@ import {
   Expense,
   ExpenseEditLog,
   ExpenseSplit,
+  JoinRequest,
   NavTab,
   PeriodFilter,
   Room,
@@ -26,15 +27,20 @@ import {
   upgradeAccountWithEmail,
 } from '../services/firebase';
 import {
+  approveJoinRequestInFirestore,
+  cancelJoinRequestInFirestore,
   createRoomInFirestore,
   deleteExpenseWithSplits,
   deleteRoomInFirestore,
   fetchUserProfile,
-  joinRemoteRoom,
   lookupRemoteInvite,
+  rejectJoinRequestInFirestore,
   removeDoc,
   saveExpenseWithSplits,
+  submitJoinRequest,
   subscribeToActiveRoom,
+  subscribeToMyJoinRequests,
+  subscribeToRoomJoinRequests,
   subscribeToUserRooms,
   upsertDoc,
 } from '../services/syncEngine';
@@ -97,6 +103,8 @@ interface AppState {
   settlements: Settlement[];
   customCategories: Category[];
   customPeriods: CustomPeriod[];
+  pendingJoinRequests: JoinRequest[]; // incoming requests (host only)
+  myJoinRequests: JoinRequest[]; // outgoing requests sent by current user
 
   expenseModalOpen: boolean;
   editingExpenseId: string | null;
@@ -125,7 +133,10 @@ interface AppState {
   updateRoom: (roomId: string, patch: Partial<Pick<Room, 'name' | 'description' | 'currency'>>) => Promise<void>;
   regenerateInviteCode: (roomId: string) => Promise<string | null>;
   previewRoomByCode: (code: string) => Promise<{ invite: RoomInvite | null; error?: string }>;
-  joinRoomByCode: (invite: RoomInvite) => Promise<{ ok: boolean; error?: string; roomId?: string }>;
+  joinRoomByCode: (invite: RoomInvite, displayName?: string) => Promise<{ ok: boolean; error?: string; request?: JoinRequest }>;
+  cancelJoinRequest: (requestId: string) => Promise<void>;
+  approveJoinRequest: (req: JoinRequest) => Promise<void>;
+  rejectJoinRequest: (requestId: string) => Promise<void>;
   leaveRoom: (roomId: string) => Promise<void>;
   deleteRoom: (roomId: string) => Promise<void>;
 
@@ -165,6 +176,8 @@ interface AppState {
 
 let unsubRooms: (() => void) | null = null;
 let unsubActiveRoom: (() => void) | null = null;
+let unsubJoinRequests: (() => void) | null = null;
+let unsubMyJoinRequests: (() => void) | null = null;
 let networkListenersAttached = false;
 
 const PREF_THEME_KEY = 'rk_theme';
@@ -212,12 +225,28 @@ export const useAppStore = create<AppState>((set, get) => {
       unsubActiveRoom();
       unsubActiveRoom = null;
     }
+    if (unsubJoinRequests) {
+      unsubJoinRequests();
+      unsubJoinRequests = null;
+    }
   };
 
   const attachActiveRoom = (roomId: string | null) => {
     detachActiveRoomListener();
     const uid = get().user?.uid;
-    if (!roomId || !uid || !isFirebaseConfigured) return;
+    if (!roomId || !uid || !isFirebaseConfigured) {
+      set({ pendingJoinRequests: [] });
+      return;
+    }
+
+    const room = get().rooms.find((r) => r.id === roomId);
+    if (room && room.ownerId === uid) {
+      unsubJoinRequests = subscribeToRoomJoinRequests(roomId, (pendingJoinRequests) => {
+        set({ pendingJoinRequests });
+      });
+    } else {
+      set({ pendingJoinRequests: [] });
+    }
 
     unsubActiveRoom = subscribeToActiveRoom(roomId, uid, {
       onRoomsChanged: () => {},
@@ -250,6 +279,25 @@ export const useAppStore = create<AppState>((set, get) => {
       unsubRooms();
       unsubRooms = null;
     }
+    if (unsubMyJoinRequests) {
+      unsubMyJoinRequests();
+      unsubMyJoinRequests = null;
+    }
+    unsubMyJoinRequests = subscribeToMyJoinRequests(userId, (myJoinRequests) => {
+      const prev = get().myJoinRequests;
+      // Notify & auto-open when a pending request gets approved by the host!
+      for (const req of myJoinRequests) {
+        const old = prev.find((p) => p.id === req.id);
+        if (old && old.status === 'pending' && req.status === 'approved') {
+          get().addToast(`Approved! Joined "${req.roomName}"`, 'success');
+          writePref(PREF_ROOM_KEY, req.roomId);
+          set({ roomModalMode: null, activeTab: 'home' });
+        } else if (old && old.status === 'pending' && req.status === 'rejected') {
+          get().addToast(`Join request declined for "${req.roomName}"`, 'error');
+        }
+      }
+      set({ myJoinRequests });
+    });
     unsubRooms = subscribeToUserRooms(userId, {
       onRoomsChanged: (rooms) => {
         const currentActive = get().activeRoomId;
@@ -329,6 +377,8 @@ export const useAppStore = create<AppState>((set, get) => {
     settlements: [],
     customCategories: [],
     customPeriods: [],
+    pendingJoinRequests: [],
+    myJoinRequests: [],
 
     expenseModalOpen: false,
     editingExpenseId: null,
@@ -689,40 +739,50 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     },
 
-    joinRoomByCode: async (invite) => {
+    joinRoomByCode: async (invite, displayNameOverride) => {
       const user = get().user;
       if (!user) return { ok: false, error: 'Please wait, authenticating…' };
 
-      const ts = nowIso();
-      const member: RoomMember = {
-        id: `${invite.roomId}_${user.uid}`,
-        roomId: invite.roomId,
-        userId: user.uid,
-        displayName: user.displayName || 'Member',
+      const nameToUse = displayNameOverride?.trim() || user.displayName || 'Member';
+      const { request, error } = await submitJoinRequest(invite, {
+        displayName: nameToUse,
         photoURL: user.photoURL,
         avatarColor: user.avatarColor,
-        role: 'member',
-        joinedAt: ts,
-        active: true,
-        isManaged: false,
-        createdAt: ts,
-        updatedAt: ts,
-        createdBy: user.uid,
-      };
+      });
 
-      const { room, error } = await joinRemoteRoom(invite, member);
-      if (!room) return { ok: false, error: error ?? 'Failed to join room.' };
+      if (!request) return { ok: false, error: error ?? 'Failed to send request.' };
 
-      writePref(PREF_ROOM_KEY, room.id);
-      set((s) => ({
-        rooms: [room, ...s.rooms.filter((r) => r.id !== room.id)],
-        activeRoomId: room.id,
-        roomModalMode: null,
-        activeTab: 'home',
-      }));
-      attachActiveRoom(room.id);
-      get().addToast(`Joined "${room.name}"`, 'success');
-      return { ok: true, roomId: room.id };
+      get().addToast('Request sent! Waiting for host approval', 'info');
+      return { ok: true, request };
+    },
+
+    cancelJoinRequest: async (requestId) => {
+      try {
+        await cancelJoinRequestInFirestore(requestId);
+        get().addToast('Join request cancelled', 'info');
+      } catch (err) {
+        get().addToast(err instanceof Error ? err.message : 'Unable to cancel request', 'error');
+      }
+    },
+
+    approveJoinRequest: async (req) => {
+      const room = get().rooms.find((r) => r.id === req.roomId);
+      if (!room) return;
+      try {
+        await approveJoinRequestInFirestore(req, room, get().members);
+        get().addToast(`${req.displayName} approved and added!`, 'success');
+      } catch (err) {
+        get().addToast(err instanceof Error ? err.message : 'Approval failed', 'error');
+      }
+    },
+
+    rejectJoinRequest: async (requestId) => {
+      try {
+        await rejectJoinRequestInFirestore(requestId);
+        get().addToast('Join request declined', 'info');
+      } catch (err) {
+        get().addToast(err instanceof Error ? err.message : 'Unable to decline request', 'error');
+      }
     },
 
     leaveRoom: async (roomId) => {

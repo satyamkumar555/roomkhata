@@ -1,8 +1,10 @@
 rules_version = '2';
 
-// RoomKhata – Hardened Anti-Abuse Firestore Security Rules (Firebase Spark Plan Protected)
-// Blocks: public reads, collection dumps, oversized payloads, junk fields,
-// unauthorized edits, other members' personal expenses, and room spoofing.
+// RoomKhata – Hardened Host-Approval Firestore Security Rules
+// - No one can enter a room without HOST (room owner) approval!
+// - Personal expenses are strictly private to their creator.
+// - Only the expense creator can edit their own expense.
+// - Bounded payload sizes & no broad collection dumps (Spark plan protected).
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -20,7 +22,7 @@ service cloud.firestore {
     }
 
     function isValidAmount(val) {
-      return val is int && val > 0 && val <= 1000000000; // max Rs. 1,00,00,000 (1 Cr)
+      return val is int && val > 0 && val <= 1000000000;
     }
 
     function roomDoc(roomId) {
@@ -39,7 +41,7 @@ service cloud.firestore {
         && (roomDoc(roomId).ownerId == request.auth.uid);
     }
 
-    // 1. Users: strictly private to owner; no listing/enumeration
+    // 1. Users: strictly private to owner; no listing
     match /users/{userId} {
       allow get: if isSignedIn() && request.auth.uid == userId;
       allow list: if false;
@@ -51,7 +53,7 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 2. Rooms: member-only read, bounded size (max 30 members), strict self-join
+    // 2. Rooms: ONLY existing members can read; NO self-join — ONLY host/owner can add new members!
     match /rooms/{roomId} {
       allow read: if isSignedIn() && (request.auth.uid in resource.data.memberIds);
 
@@ -67,41 +69,27 @@ service cloud.firestore {
         && request.resource.data.inviteCode.size() == 6
         && request.resource.data.currency in ['INR', 'USD', 'EUR', 'GBP', 'AED'];
 
-      allow update: if isSignedIn() && (
-        // (a) Existing room member update
-        (
-          (request.auth.uid in resource.data.memberIds)
-          && isValidString(request.resource.data.name, 1, 80)
-          && isOptionalString(request.resource.data, 'description', 300)
-          && request.resource.data.memberIds is list
-          && request.resource.data.memberIds.size() <= 30
-          && (
-            resource.data.ownerId == request.auth.uid
-            || (
-              request.resource.data.ownerId == resource.data.ownerId
-              && request.resource.data.inviteCode == resource.data.inviteCode
-            )
+      allow update: if isSignedIn()
+        && (request.auth.uid in resource.data.memberIds)
+        && isValidString(request.resource.data.name, 1, 80)
+        && isOptionalString(request.resource.data, 'description', 300)
+        && request.resource.data.memberIds is list
+        && request.resource.data.memberIds.size() <= 30
+        && (
+          // Host (owner) can approve/add/remove members and regenerate invite code
+          resource.data.ownerId == request.auth.uid
+          // Non-owner members cannot alter ownerId, inviteCode, or add new members
+          || (
+            request.resource.data.ownerId == resource.data.ownerId
+            && request.resource.data.inviteCode == resource.data.inviteCode
+            && resource.data.memberIds.hasAll(request.resource.data.memberIds)
           )
-        )
-        // (b) Self-join from another phone using valid 6-digit `_joinCode`
-        || (
-          request.resource.data._joinCode is string
-          && request.resource.data._joinCode == resource.data.inviteCode
-          && request.resource.data.ownerId == resource.data.ownerId
-          && request.resource.data.inviteCode == resource.data.inviteCode
-          && request.resource.data.memberIds is list
-          && request.resource.data.memberIds.size() <= 30
-          && request.resource.data.memberIds.hasAll(resource.data.memberIds)
-          && request.resource.data.memberIds.size() <= resource.data.memberIds.size() + 1
-          && request.auth.uid in request.resource.data.memberIds
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberIds', '_joinCode', 'updatedAt'])
-        )
-      );
+        );
 
       allow delete: if isSignedIn() && resource.data.ownerId == request.auth.uid;
     }
 
-    // 3. Room Invites: keyed by 6-digit code; NO listing (prevents scraping/quota burn!)
+    // 3. Room Invites: keyed by 6-digit code; NO listing
     match /roomInvites/{inviteCode} {
       allow get: if isSignedIn() && inviteCode.size() == 6;
       allow list: if false;
@@ -124,11 +112,57 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isRoomOwner(resource.data.roomId);
     }
 
-    // 4. Room Members: bounded fields, member-only reads, owner-only deletes
+    // 4. Join Requests: Host approval queue!
+    // Anyone with a valid 6-digit inviteCode can submit a PENDING request,
+    // but ONLY the room owner (host) can approve or reject it.
+    match /joinRequests/{requestId} {
+      allow read: if isSignedIn()
+        && (
+          resource.data.requesterUid == request.auth.uid
+          || isRoomOwner(resource.data.roomId)
+        );
+
+      allow create: if isSignedIn()
+        && request.resource.data.requesterUid == request.auth.uid
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && request.resource.data.inviteCode is string
+        && request.resource.data.inviteCode.size() == 6
+        && isValidString(request.resource.data.displayName, 1, 60)
+        && isOptionalString(request.resource.data, 'photoURL', 80000)
+        && exists(/databases/$(database)/documents/roomInvites/$(request.resource.data.inviteCode))
+        && get(/databases/$(database)/documents/roomInvites/$(request.resource.data.inviteCode)).data.roomId == request.resource.data.roomId
+        && get(/databases/$(database)/documents/roomInvites/$(request.resource.data.inviteCode)).data.active == true;
+
+      allow update: if isSignedIn() && (
+        // Host approves or rejects request
+        (
+          isRoomOwner(resource.data.roomId)
+          && request.resource.data.requesterUid == resource.data.requesterUid
+          && request.resource.data.roomId == resource.data.roomId
+          && request.resource.data.status in ['approved', 'rejected', 'pending']
+        )
+        // Requester can re-submit a pending request with updated displayName
+        || (
+          resource.data.requesterUid == request.auth.uid
+          && request.resource.data.requesterUid == request.auth.uid
+          && request.resource.data.roomId == resource.data.roomId
+          && request.resource.data.status == 'pending'
+          && isValidString(request.resource.data.displayName, 1, 60)
+          && exists(/databases/$(database)/documents/roomInvites/$(request.resource.data.inviteCode))
+          && get(/databases/$(database)/documents/roomInvites/$(request.resource.data.inviteCode)).data.roomId == request.resource.data.roomId
+          && get(/databases/$(database)/documents/roomInvites/$(request.resource.data.inviteCode)).data.active == true
+        )
+      );
+
+      allow delete: if isSignedIn()
+        && (resource.data.requesterUid == request.auth.uid || isRoomOwner(resource.data.roomId));
+    }
+
+    // 5. Room Members
     match /roomMembers/{memberDocId} {
       allow read: if isRoomMember(resource.data.roomId);
       allow create: if isRoomMember(request.resource.data.roomId)
-        && request.resource.data.createdBy == request.auth.uid
         && isValidString(request.resource.data.displayName, 1, 60)
         && isOptionalString(request.resource.data, 'photoURL', 80000);
       allow update: if isRoomMember(resource.data.roomId)
@@ -138,7 +172,7 @@ service cloud.firestore {
       allow delete: if isRoomOwner(resource.data.roomId);
     }
 
-    // 5. Expenses: shared readable by room; personal strictly private; creator-only edit
+    // 6. Expenses: shared readable by room; personal strictly private; creator-only edit
     match /expenses/{expenseId} {
       allow read: if isRoomMember(resource.data.roomId)
         && (resource.data.isShared == true || resource.data.createdBy == request.auth.uid);
@@ -167,7 +201,7 @@ service cloud.firestore {
         && (resource.data.createdBy == request.auth.uid || isRoomOwner(resource.data.roomId));
     }
 
-    // 6. Expense Splits: creator-only updates matching parent expense
+    // 7. Expense Splits: creator-only updates
     match /expenseSplits/{splitId} {
       allow read: if isRoomMember(resource.data.roomId);
       allow create: if isRoomMember(request.resource.data.roomId)
@@ -185,7 +219,7 @@ service cloud.firestore {
         && (resource.data.createdBy == request.auth.uid || isRoomOwner(resource.data.roomId));
     }
 
-    // 7. Settlements: bounded values, member-only
+    // 8. Settlements
     match /settlements/{settlementId} {
       allow read: if isRoomMember(resource.data.roomId);
       allow create: if isRoomMember(request.resource.data.roomId)
@@ -202,7 +236,7 @@ service cloud.firestore {
         && (resource.data.createdBy == request.auth.uid || isRoomOwner(resource.data.roomId));
     }
 
-    // 8. Custom Categories: bounded names
+    // 9. Custom Categories
     match /categories/{categoryId} {
       allow read: if isRoomMember(resource.data.roomId);
       allow create: if isRoomMember(request.resource.data.roomId)
@@ -214,7 +248,7 @@ service cloud.firestore {
       allow delete: if isRoomMember(resource.data.roomId);
     }
 
-    // 9. Custom Periods: bounded names/descriptions
+    // 10. Custom Periods
     match /customPeriods/{periodId} {
       allow read: if isRoomMember(resource.data.roomId);
       allow create: if isRoomMember(request.resource.data.roomId)
@@ -228,7 +262,6 @@ service cloud.firestore {
       allow delete: if isRoomMember(resource.data.roomId);
     }
 
-    // Default deny everything else
     match /{document=**} {
       allow read, write: if false;
     }

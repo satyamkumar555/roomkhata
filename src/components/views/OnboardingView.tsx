@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Plus, KeyRound, ShieldCheck, Cloud, Smartphone, Calculator, LogIn, AlertCircle } from 'lucide-react';
+import { Plus, KeyRound, ShieldCheck, Cloud, Smartphone, Calculator, LogIn, AlertCircle, Clock, XCircle } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { InfoTip } from '../ui/InfoTip';
 import { InstallAppButton } from '../ui/InstallAppButton';
@@ -8,6 +8,9 @@ import { Modal } from '../ui/Modal';
 export function OnboardingView() {
   const openRoomModal = useAppStore((s) => s.openRoomModal);
   const signInEmail = useAppStore((s) => s.signInEmail);
+  const myJoinRequests = useAppStore((s) => s.myJoinRequests);
+  const cancelJoinRequest = useAppStore((s) => s.cancelJoinRequest);
+  const pendingOutgoing = myJoinRequests.filter((r) => r.status === 'pending');
 
   const [loginOpen, setLoginOpen] = useState(false);
   const [email, setEmail] = useState('');
@@ -116,6 +119,35 @@ export function OnboardingView() {
           </div>
 
           <InstallAppButton variant="card" />
+
+          {pendingOutgoing.length > 0 && (
+            <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              {pendingOutgoing.map((req) => (
+                <div
+                  key={req.id}
+                  className="flex items-center justify-between gap-2 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-amber-800 dark:text-amber-300">
+                      <Clock className="w-3.5 h-3.5 animate-pulse shrink-0" />
+                      <span className="truncate">Waiting: {req.roomName}</span>
+                    </div>
+                    <div className="text-[10px] text-amber-700/80 dark:text-amber-200/70">
+                      Host approval pending
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void cancelJoinRequest(req.id)}
+                    className="p-1.5 rounded-lg text-amber-700 hover:bg-amber-100 dark:hover:bg-amber-900/50"
+                    title="Cancel request"
+                  >
+                    <XCircle className="w-4 h-4" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
