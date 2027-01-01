@@ -1,6 +1,7 @@
 import { Plus, KeyRound, ShieldCheck, Cloud, Smartphone, Calculator } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { InfoTip } from '../ui/InfoTip';
+import { InstallAppButton } from '../ui/InstallAppButton';
 
 export function OnboardingView() {
   const openRoomModal = useAppStore((s) => s.openRoomModal);
@@ -70,6 +71,8 @@ export function OnboardingView() {
               Join with 6-Digit Code
             </button>
           </div>
+
+          <InstallAppButton variant="card" />
         </div>
       </div>
     </div>

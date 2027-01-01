@@ -24,6 +24,7 @@ import { exportRoomBackupJSON } from '../../utils/export';
 import { formatRelativeTime } from '../../utils/date';
 import { Avatar } from '../ui/Avatar';
 import { InfoTip } from '../ui/InfoTip';
+import { InstallAppButton } from '../ui/InstallAppButton';
 
 export function SettingsView() {
   const updateUserProfile = useAppStore((s) => s.updateUserProfile);
@@ -497,6 +498,9 @@ export function SettingsView() {
           </div>
         </div>
       </section>
+
+      {/* Install App (hidden automatically inside native APK / installed PWA) */}
+      <InstallAppButton variant="compact" />
 
       {/* Export & Danger Zone */}
       {activeRoom && (
