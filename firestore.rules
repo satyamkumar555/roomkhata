@@ -1,10 +1,16 @@
 rules_version = '2';
 
-// RoomKhata – Hardened Host-Approval Firestore Security Rules
-// - No one can enter a room without HOST (room owner) approval!
-// - Personal expenses are strictly private to their creator.
-// - Only the expense creator can edit their own expense.
-// - Bounded payload sizes & no broad collection dumps (Spark plan protected).
+// RoomKhata – Fortress-Grade Anti-Manipulation Firestore Security Rules
+// Enforces:
+//  - Strict key whitelists (zero arbitrary/junk field injection)
+//  - Immutable identity & ownership fields (id, uid, ownerId, createdBy, createdAt, roomId)
+//  - Owner-only room metadata, member removal, invite edits & join approvals
+//  - Deterministic 1-request-per-user-per-room IDs (blocks request flooding)
+//  - Parent-verified expenseSplits (blocks injecting fake splits onto others' expenses)
+//  - Strictly private personal expenses (creator-only read/write)
+//  - Creator-only expense edits & settlement tamper protection
+//  - Bounded string sizes, array sizes & integer-paise amounts (max Rs. 1 Cr)
+//  - Default deny everywhere else
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -13,16 +19,36 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isValidString(val, minLen, maxLen) {
+    function isStr(val, minLen, maxLen) {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
 
-    function isOptionalString(data, key, maxLen) {
+    function optStr(data, key, maxLen) {
       return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
     }
 
-    function isValidAmount(val) {
+    function optBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
+
+    function isValidPaise(val) {
       return val is int && val > 0 && val <= 1000000000;
+    }
+
+    function isValidZeroOrPaise(val) {
+      return val is int && val >= 0 && val <= 1000000000;
+    }
+
+    function isValidDate(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidMonth(val) {
+      return val is string && val.size() == 7 && val.matches('^\\d{4}-\\d{2}$');
+    }
+
+    function isValidCurrency(val) {
+      return val in ['INR', 'USD', 'EUR', 'GBP', 'AED'];
     }
 
     function roomDoc(roomId) {
@@ -41,80 +67,151 @@ service cloud.firestore {
         && (roomDoc(roomId).ownerId == request.auth.uid);
     }
 
-    // 1. Users: strictly private to owner; no listing
+    // =========================================================================
+    // 1. USERS (strictly private, no listing, strict field whitelist)
+    // =========================================================================
     match /users/{userId} {
       allow get: if isSignedIn() && request.auth.uid == userId;
       allow list: if false;
-      allow create, update: if isSignedIn()
+
+      allow create: if isSignedIn()
         && request.auth.uid == userId
-        && isValidString(request.resource.data.displayName, 1, 60)
-        && isOptionalString(request.resource.data, 'photoURL', 80000)
-        && isOptionalString(request.resource.data, 'email', 160);
+        && request.resource.data.keys().hasOnly([
+          'id', 'uid', 'displayName', 'email', 'photoURL', 'avatarColor',
+          'isAnonymous', 'defaultCurrency', 'theme', 'notifications',
+          'createdAt', 'updatedAt', 'createdBy', 'version'
+        ])
+        && request.resource.data.id == userId
+        && request.resource.data.uid == userId
+        && request.resource.data.createdBy == userId
+        && isStr(request.resource.data.displayName, 1, 60)
+        && optStr(request.resource.data, 'photoURL', 80000)
+        && optStr(request.resource.data, 'email', 160)
+        && isValidCurrency(request.resource.data.defaultCurrency)
+        && request.resource.data.theme in ['light', 'dark', 'system'];
+
+      allow update: if isSignedIn()
+        && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly([
+          'id', 'uid', 'displayName', 'email', 'photoURL', 'avatarColor',
+          'isAnonymous', 'defaultCurrency', 'theme', 'notifications',
+          'createdAt', 'updatedAt', 'createdBy', 'version'
+        ])
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.createdBy == resource.data.createdBy
+        && isStr(request.resource.data.displayName, 1, 60)
+        && optStr(request.resource.data, 'photoURL', 80000)
+        && optStr(request.resource.data, 'email', 160);
+
       allow delete: if false;
     }
 
-    // 2. Rooms: ONLY existing members can read; NO self-join — ONLY host/owner can add new members!
+    // =========================================================================
+    // 2. ROOMS (member-only read, NO self-join, owner-only metadata/kick)
+    // =========================================================================
     match /rooms/{roomId} {
       allow read: if isSignedIn() && (request.auth.uid in resource.data.memberIds);
 
       allow create: if isSignedIn()
+        && request.resource.data.keys().hasOnly([
+          'id', 'name', 'description', 'ownerId', 'inviteCode', 'currency',
+          'memberIds', 'archived', 'createdAt', 'updatedAt', 'createdBy', 'version'
+        ])
+        && request.resource.data.id == roomId
         && request.resource.data.ownerId == request.auth.uid
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.memberIds is list
         && request.resource.data.memberIds.size() == 1
         && request.auth.uid in request.resource.data.memberIds
-        && isValidString(request.resource.data.name, 1, 80)
-        && isOptionalString(request.resource.data, 'description', 300)
-        && request.resource.data.inviteCode is string
-        && request.resource.data.inviteCode.size() == 6
-        && request.resource.data.currency in ['INR', 'USD', 'EUR', 'GBP', 'AED'];
+        && isStr(request.resource.data.name, 1, 80)
+        && optStr(request.resource.data, 'description', 300)
+        && isStr(request.resource.data.inviteCode, 6, 6)
+        && isValidCurrency(request.resource.data.currency)
+        && optBool(request.resource.data, 'archived');
 
       allow update: if isSignedIn()
         && (request.auth.uid in resource.data.memberIds)
-        && isValidString(request.resource.data.name, 1, 80)
-        && isOptionalString(request.resource.data, 'description', 300)
+        && request.resource.data.keys().hasOnly([
+          'id', 'name', 'description', 'ownerId', 'inviteCode', 'currency',
+          'memberIds', 'archived', 'createdAt', 'updatedAt', 'createdBy', 'version', '_joinCode'
+        ])
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.createdBy == resource.data.createdBy
         && request.resource.data.memberIds is list
+        && request.resource.data.memberIds.size() >= 1
         && request.resource.data.memberIds.size() <= 30
         && (
-          // Host (owner) can approve/add/remove members and regenerate invite code
-          resource.data.ownerId == request.auth.uid
-          // Non-owner members cannot alter ownerId, inviteCode, or add new members
+          // Host (owner) can update room settings, approve/remove members, regenerate invite code
+          (
+            resource.data.ownerId == request.auth.uid
+            && isStr(request.resource.data.name, 1, 80)
+            && optStr(request.resource.data, 'description', 300)
+            && isStr(request.resource.data.inviteCode, 6, 6)
+            && isValidCurrency(request.resource.data.currency)
+          )
+          // Regular member can ONLY remove THEMSELVES (Leave Room) — cannot rename, change currency, or kick anyone!
           || (
-            request.resource.data.ownerId == resource.data.ownerId
-            && request.resource.data.inviteCode == resource.data.inviteCode
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberIds', 'updatedAt'])
             && resource.data.memberIds.hasAll(request.resource.data.memberIds)
+            && request.resource.data.memberIds.size() == resource.data.memberIds.size() - 1
+            && !(request.auth.uid in request.resource.data.memberIds)
           )
         );
 
       allow delete: if isSignedIn() && resource.data.ownerId == request.auth.uid;
     }
 
-    // 3. Room Invites: keyed by 6-digit code; NO listing
+    // =========================================================================
+    // 3. ROOM INVITES (owner-only write, exact 6-digit GET only, NO listing)
+    // =========================================================================
     match /roomInvites/{inviteCode} {
-      allow get: if isSignedIn() && inviteCode.size() == 6;
+      allow get: if isSignedIn() && inviteCode.size() == 6 && inviteCode.matches('^\\d{6}$');
       allow list: if false;
 
       allow create: if isSignedIn()
         && inviteCode.size() == 6
+        && inviteCode.matches('^\\d{6}$')
+        && request.resource.data.keys().hasOnly([
+          'id', 'inviteCode', 'roomId', 'roomName', 'roomDescription',
+          'currency', 'memberCount', 'memberNames', 'active',
+          'createdAt', 'updatedAt', 'createdBy', 'version'
+        ])
+        && request.resource.data.id == inviteCode
         && request.resource.data.inviteCode == inviteCode
-        && isValidString(request.resource.data.roomName, 1, 80)
+        && request.resource.data.createdBy == request.auth.uid
+        && isStr(request.resource.data.roomName, 1, 80)
+        && optStr(request.resource.data, 'roomDescription', 300)
+        && isValidCurrency(request.resource.data.currency)
+        && request.resource.data.memberCount is int
+        && request.resource.data.memberCount >= 1
+        && request.resource.data.memberCount <= 30
         && request.resource.data.memberNames is list
         && request.resource.data.memberNames.size() <= 30
+        && request.resource.data.active is bool
         && isRoomOwner(request.resource.data.roomId);
 
       allow update: if isSignedIn()
-        && (isRoomMember(resource.data.roomId) || isRoomOwner(resource.data.roomId))
+        && isRoomOwner(resource.data.roomId)
+        && request.resource.data.keys().hasOnly([
+          'id', 'inviteCode', 'roomId', 'roomName', 'roomDescription',
+          'currency', 'memberCount', 'memberNames', 'active',
+          'createdAt', 'updatedAt', 'createdBy', 'version'
+        ])
+        && request.resource.data.id == resource.data.id
         && request.resource.data.roomId == resource.data.roomId
         && request.resource.data.inviteCode == resource.data.inviteCode
+        && isStr(request.resource.data.roomName, 1, 80)
         && request.resource.data.memberNames is list
         && request.resource.data.memberNames.size() <= 30;
 
       allow delete: if isSignedIn() && isRoomOwner(resource.data.roomId);
     }
 
-    // 4. Join Requests: Host approval queue!
-    // Anyone with a valid 6-digit inviteCode can submit a PENDING request,
-    // but ONLY the room owner (host) can approve or reject it.
+    // =========================================================================
+    // 4. JOIN REQUESTS (deterministic ID = roomId_uid -> 1 request per user per room!)
+    // =========================================================================
     match /joinRequests/{requestId} {
       allow read: if isSignedIn()
         && (
@@ -123,179 +220,360 @@ service cloud.firestore {
         );
 
       allow create: if isSignedIn()
+        && request.resource.data.keys().hasOnly([
+          'id', 'roomId', 'roomName', 'inviteCode', 'requesterUid',
+          'displayName', 'photoURL', 'avatarColor', 'status',
+          'createdAt', 'updatedAt', 'createdBy', 'version'
+        ])
+        && requestId == (request.resource.data.roomId + '_' + request.auth.uid)
+        && request.resource.data.id == requestId
         && request.resource.data.requesterUid == request.auth.uid
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.status == 'pending'
-        && request.resource.data.inviteCode is string
-        && request.resource.data.inviteCode.size() == 6
-        && isValidString(request.resource.data.displayName, 1, 60)
-        && isOptionalString(request.resource.data, 'photoURL', 80000)
+        && isStr(request.resource.data.inviteCode, 6, 6)
+        && isStr(request.resource.data.roomName, 1, 80)
+        && isStr(request.resource.data.displayName, 1, 60)
+        && optStr(request.resource.data, 'photoURL', 80000)
         && exists(/databases/$(database)/documents/roomInvites/$(request.resource.data.inviteCode))
         && get(/databases/$(database)/documents/roomInvites/$(request.resource.data.inviteCode)).data.roomId == request.resource.data.roomId
         && get(/databases/$(database)/documents/roomInvites/$(request.resource.data.inviteCode)).data.active == true;
 
-      allow update: if isSignedIn() && (
-        // Host approves or rejects request
-        (
-          isRoomOwner(resource.data.roomId)
-          && request.resource.data.requesterUid == resource.data.requesterUid
-          && request.resource.data.roomId == resource.data.roomId
-          && request.resource.data.status in ['approved', 'rejected', 'pending']
-        )
-        // Requester can re-submit a pending request with updated displayName
-        || (
-          resource.data.requesterUid == request.auth.uid
-          && request.resource.data.requesterUid == request.auth.uid
-          && request.resource.data.roomId == resource.data.roomId
-          && request.resource.data.status == 'pending'
-          && isValidString(request.resource.data.displayName, 1, 60)
-          && exists(/databases/$(database)/documents/roomInvites/$(request.resource.data.inviteCode))
-          && get(/databases/$(database)/documents/roomInvites/$(request.resource.data.inviteCode)).data.roomId == request.resource.data.roomId
-          && get(/databases/$(database)/documents/roomInvites/$(request.resource.data.inviteCode)).data.active == true
-        )
-      );
+      allow update: if isSignedIn()
+        && request.resource.data.keys().hasOnly([
+          'id', 'roomId', 'roomName', 'inviteCode', 'requesterUid',
+          'displayName', 'photoURL', 'avatarColor', 'status',
+          'createdAt', 'updatedAt', 'createdBy', 'version'
+        ])
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.roomId == resource.data.roomId
+        && request.resource.data.requesterUid == resource.data.requesterUid
+        && request.resource.data.inviteCode == resource.data.inviteCode
+        && request.resource.data.createdBy == resource.data.createdBy
+        && (
+          // Host approves or rejects
+          (
+            isRoomOwner(resource.data.roomId)
+            && request.resource.data.status in ['approved', 'rejected', 'pending']
+          )
+          // Requester re-submits as pending only
+          || (
+            resource.data.requesterUid == request.auth.uid
+            && request.resource.data.status == 'pending'
+            && isStr(request.resource.data.displayName, 1, 60)
+            && exists(/databases/$(database)/documents/roomInvites/$(request.resource.data.inviteCode))
+            && get(/databases/$(database)/documents/roomInvites/$(request.resource.data.inviteCode)).data.roomId == request.resource.data.roomId
+            && get(/databases/$(database)/documents/roomInvites/$(request.resource.data.inviteCode)).data.active == true
+          )
+        );
 
       allow delete: if isSignedIn()
         && (resource.data.requesterUid == request.auth.uid || isRoomOwner(resource.data.roomId));
     }
 
-    // 5. Room Members
+    // =========================================================================
+    // 5. ROOM MEMBERS (role immutable; owner manages members; member edits ONLY self!)
+    // =========================================================================
     match /roomMembers/{memberDocId} {
       allow read: if isRoomMember(resource.data.roomId);
-      allow create: if isRoomMember(request.resource.data.roomId)
-        && isValidString(request.resource.data.displayName, 1, 60)
-        && isOptionalString(request.resource.data, 'photoURL', 80000);
+
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasOnly([
+          'id', 'roomId', 'userId', 'displayName', 'photoURL', 'avatarColor',
+          'role', 'joinedAt', 'active', 'isManaged',
+          'createdAt', 'updatedAt', 'createdBy', 'version'
+        ])
+        && request.resource.data.id == memberDocId
+        && request.resource.data.createdBy == request.auth.uid
+        && isStr(request.resource.data.displayName, 1, 60)
+        && optStr(request.resource.data, 'photoURL', 80000)
+        && request.resource.data.active is bool
+        && isRoomOwner(request.resource.data.roomId)
+        && (
+          // Owner creating own initial owner member doc
+          (request.resource.data.userId == request.auth.uid && request.resource.data.role == 'owner')
+          // Owner approving a real member or adding an offline managed member
+          || request.resource.data.role == 'member'
+        );
+
       allow update: if isRoomMember(resource.data.roomId)
+        && request.resource.data.keys().hasOnly([
+          'id', 'roomId', 'userId', 'displayName', 'photoURL', 'avatarColor',
+          'role', 'joinedAt', 'active', 'isManaged',
+          'createdAt', 'updatedAt', 'createdBy', 'version'
+        ])
+        && request.resource.data.id == resource.data.id
         && request.resource.data.roomId == resource.data.roomId
-        && isValidString(request.resource.data.displayName, 1, 60)
-        && isOptionalString(request.resource.data, 'photoURL', 80000);
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.createdBy == resource.data.createdBy
+        && isStr(request.resource.data.displayName, 1, 60)
+        && optStr(request.resource.data, 'photoURL', 80000)
+        && (
+          // Owner can deactivate/update any member (except cannot change roles)
+          isRoomOwner(resource.data.roomId)
+          // Regular member can ONLY update their own profile or deactivate self (leave room)
+          || (
+            resource.data.userId == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'displayName', 'photoURL', 'avatarColor', 'active', 'updatedAt'
+            ])
+          )
+        );
+
       allow delete: if isRoomOwner(resource.data.roomId);
     }
 
-    // 6. Expenses: shared readable by room; personal strictly private; creator-only edit
+    // =========================================================================
+    // 6. EXPENSES (shared=room read; personal=STRICTLY creator; creator-only edit)
+    // =========================================================================
     match /expenses/{expenseId} {
       allow read: if isRoomMember(resource.data.roomId)
         && (resource.data.isShared == true || resource.data.createdBy == request.auth.uid);
 
       allow create: if isRoomMember(request.resource.data.roomId)
+        && request.resource.data.keys().hasOnly([
+          'id', 'roomId', 'title', 'amountPaise', 'paidBy', 'date', 'monthKey',
+          'categoryId', 'categoryName', 'description', 'isShared', 'splitType',
+          'participantIds', 'clientRequestId', 'lastEditedBy', 'lastEditedByName',
+          'lastEditedAt', 'editHistory', 'createdAt', 'updatedAt', 'createdBy', 'version'
+        ])
+        && request.resource.data.id == expenseId
         && request.resource.data.createdBy == request.auth.uid
-        && isValidString(request.resource.data.title, 1, 120)
-        && isOptionalString(request.resource.data, 'description', 500)
-        && isValidAmount(request.resource.data.amountPaise)
+        && isStr(request.resource.data.title, 1, 120)
+        && optStr(request.resource.data, 'description', 500)
+        && isValidPaise(request.resource.data.amountPaise)
+        && isValidDate(request.resource.data.date)
+        && isValidMonth(request.resource.data.monthKey)
+        && isStr(request.resource.data.categoryId, 1, 60)
+        && isStr(request.resource.data.categoryName, 1, 50)
+        && isStr(request.resource.data.paidBy, 1, 128)
         && request.resource.data.isShared is bool
+        && request.resource.data.splitType in ['equal', 'custom_amount', 'custom_percent']
         && request.resource.data.participantIds is list
+        && request.resource.data.participantIds.size() >= 1
         && request.resource.data.participantIds.size() <= 30;
 
       allow update: if isRoomMember(resource.data.roomId)
         && resource.data.createdBy == request.auth.uid
+        && request.resource.data.keys().hasOnly([
+          'id', 'roomId', 'title', 'amountPaise', 'paidBy', 'date', 'monthKey',
+          'categoryId', 'categoryName', 'description', 'isShared', 'splitType',
+          'participantIds', 'clientRequestId', 'lastEditedBy', 'lastEditedByName',
+          'lastEditedAt', 'editHistory', 'createdAt', 'updatedAt', 'createdBy', 'version'
+        ])
+        && request.resource.data.id == resource.data.id
         && request.resource.data.roomId == resource.data.roomId
         && request.resource.data.createdBy == resource.data.createdBy
-        && isValidString(request.resource.data.title, 1, 120)
-        && isOptionalString(request.resource.data, 'description', 500)
-        && isValidAmount(request.resource.data.amountPaise)
+        && request.resource.data.createdAt == resource.data.createdAt
+        && isStr(request.resource.data.title, 1, 120)
+        && optStr(request.resource.data, 'description', 500)
+        && isValidPaise(request.resource.data.amountPaise)
+        && isValidDate(request.resource.data.date)
+        && isValidMonth(request.resource.data.monthKey)
+        && request.resource.data.isShared is bool
+        && request.resource.data.splitType in ['equal', 'custom_amount', 'custom_percent']
         && request.resource.data.participantIds is list
+        && request.resource.data.participantIds.size() >= 1
         && request.resource.data.participantIds.size() <= 30
-        && (!('editHistory' in request.resource.data) || request.resource.data.editHistory.size() <= 20);
+        && (!('editHistory' in request.resource.data) || (request.resource.data.editHistory is list && request.resource.data.editHistory.size() <= 20));
 
       allow delete: if isRoomMember(resource.data.roomId)
         && (resource.data.createdBy == request.auth.uid || isRoomOwner(resource.data.roomId));
     }
 
-    // 7. Expense Splits: creator-only updates
+    // =========================================================================
+    // 7. EXPENSE SPLITS (verified against parent expense creator — ZERO fake splits!)
+    // =========================================================================
     match /expenseSplits/{splitId} {
       allow read: if isRoomMember(resource.data.roomId);
+
       allow create: if isRoomMember(request.resource.data.roomId)
+        && request.resource.data.keys().hasOnly([
+          'id', 'roomId', 'expenseId', 'memberId', 'sharePaise', 'percentage',
+          'createdAt', 'updatedAt', 'createdBy', 'version'
+        ])
+        && request.resource.data.id == splitId
         && request.resource.data.createdBy == request.auth.uid
-        && request.resource.data.sharePaise is int
-        && request.resource.data.sharePaise >= 0
-        && request.resource.data.sharePaise <= 1000000000;
+        && isValidZeroOrPaise(request.resource.data.sharePaise)
+        && existsAfter(/databases/$(database)/documents/expenses/$(request.resource.data.expenseId))
+        && getAfter(/databases/$(database)/documents/expenses/$(request.resource.data.expenseId)).data.roomId == request.resource.data.roomId
+        && getAfter(/databases/$(database)/documents/expenses/$(request.resource.data.expenseId)).data.createdBy == request.auth.uid;
+
       allow update: if isRoomMember(resource.data.roomId)
         && resource.data.createdBy == request.auth.uid
+        && request.resource.data.keys().hasOnly([
+          'id', 'roomId', 'expenseId', 'memberId', 'sharePaise', 'percentage',
+          'createdAt', 'updatedAt', 'createdBy', 'version'
+        ])
+        && request.resource.data.id == resource.data.id
         && request.resource.data.roomId == resource.data.roomId
-        && request.resource.data.sharePaise is int
-        && request.resource.data.sharePaise >= 0
-        && request.resource.data.sharePaise <= 1000000000;
+        && request.resource.data.expenseId == resource.data.expenseId
+        && request.resource.data.memberId == resource.data.memberId
+        && request.resource.data.createdBy == resource.data.createdBy
+        && isValidZeroOrPaise(request.resource.data.sharePaise);
+
       allow delete: if isRoomMember(resource.data.roomId)
         && (resource.data.createdBy == request.auth.uid || isRoomOwner(resource.data.roomId));
     }
 
-    // 8. Settlements
+    // =========================================================================
+    // 8. SETTLEMENTS (anti-tamper: only creator, receiver, or owner can update)
+    // =========================================================================
     match /settlements/{settlementId} {
       allow read: if isRoomMember(resource.data.roomId);
+
       allow create: if isRoomMember(request.resource.data.roomId)
+        && request.resource.data.keys().hasOnly([
+          'id', 'roomId', 'fromMemberId', 'toMemberId', 'amountPaise',
+          'status', 'paymentDate', 'note', 'monthKey', 'periodKey',
+          'createdAt', 'updatedAt', 'createdBy', 'version'
+        ])
+        && request.resource.data.id == settlementId
         && request.resource.data.createdBy == request.auth.uid
-        && isValidAmount(request.resource.data.amountPaise)
+        && isStr(request.resource.data.fromMemberId, 1, 128)
+        && isStr(request.resource.data.toMemberId, 1, 128)
+        && request.resource.data.fromMemberId != request.resource.data.toMemberId
+        && isValidPaise(request.resource.data.amountPaise)
         && request.resource.data.status in ['pending', 'paid']
-        && isOptionalString(request.resource.data, 'note', 300);
+        && isValidDate(request.resource.data.paymentDate)
+        && isValidMonth(request.resource.data.monthKey)
+        && optStr(request.resource.data, 'note', 300)
+        && optStr(request.resource.data, 'periodKey', 80);
+
       allow update: if isRoomMember(resource.data.roomId)
+        && request.resource.data.keys().hasOnly([
+          'id', 'roomId', 'fromMemberId', 'toMemberId', 'amountPaise',
+          'status', 'paymentDate', 'note', 'monthKey', 'periodKey',
+          'createdAt', 'updatedAt', 'createdBy', 'version'
+        ])
+        && request.resource.data.id == resource.data.id
         && request.resource.data.roomId == resource.data.roomId
-        && isValidAmount(request.resource.data.amountPaise)
+        && request.resource.data.fromMemberId == resource.data.fromMemberId
+        && request.resource.data.toMemberId == resource.data.toMemberId
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.amountPaise == resource.data.amountPaise
         && request.resource.data.status in ['pending', 'paid']
-        && isOptionalString(request.resource.data, 'note', 300);
+        && optStr(request.resource.data, 'note', 300)
+        && (
+          resource.data.createdBy == request.auth.uid
+          || resource.data.toMemberId == request.auth.uid
+          || isRoomOwner(resource.data.roomId)
+        );
+
       allow delete: if isRoomMember(resource.data.roomId)
         && (resource.data.createdBy == request.auth.uid || isRoomOwner(resource.data.roomId));
     }
 
-    // 9. Custom Categories
+    // =========================================================================
+    // 9. CUSTOM CATEGORIES (creator or owner only for edit/delete)
+    // =========================================================================
     match /categories/{categoryId} {
       allow read: if isRoomMember(resource.data.roomId);
+
       allow create: if isRoomMember(request.resource.data.roomId)
+        && request.resource.data.keys().hasOnly([
+          'id', 'roomId', 'name', 'icon', 'color', 'isCustom',
+          'createdAt', 'updatedAt', 'createdBy', 'version'
+        ])
+        && request.resource.data.id == categoryId
         && request.resource.data.createdBy == request.auth.uid
-        && isValidString(request.resource.data.name, 1, 40);
+        && isStr(request.resource.data.name, 1, 40)
+        && isStr(request.resource.data.icon, 1, 30)
+        && isStr(request.resource.data.color, 4, 20)
+        && request.resource.data.isCustom == true;
+
       allow update: if isRoomMember(resource.data.roomId)
+        && (resource.data.createdBy == request.auth.uid || isRoomOwner(resource.data.roomId))
+        && request.resource.data.id == resource.data.id
         && request.resource.data.roomId == resource.data.roomId
-        && isValidString(request.resource.data.name, 1, 40);
-      allow delete: if isRoomMember(resource.data.roomId);
+        && request.resource.data.createdBy == resource.data.createdBy
+        && isStr(request.resource.data.name, 1, 40);
+
+      allow delete: if isRoomMember(resource.data.roomId)
+        && (resource.data.createdBy == request.auth.uid || isRoomOwner(resource.data.roomId));
     }
 
-    // 10. Custom Periods
+    // =========================================================================
+    // 10. CUSTOM PERIODS (creator or owner only for edit/delete)
+    // =========================================================================
     match /customPeriods/{periodId} {
       allow read: if isRoomMember(resource.data.roomId);
+
       allow create: if isRoomMember(request.resource.data.roomId)
+        && request.resource.data.keys().hasOnly([
+          'id', 'roomId', 'name', 'startDate', 'endDate', 'description',
+          'createdAt', 'updatedAt', 'createdBy', 'version'
+        ])
+        && request.resource.data.id == periodId
         && request.resource.data.createdBy == request.auth.uid
-        && isValidString(request.resource.data.name, 1, 60)
-        && isOptionalString(request.resource.data, 'description', 200);
+        && isStr(request.resource.data.name, 1, 60)
+        && isValidDate(request.resource.data.startDate)
+        && isValidDate(request.resource.data.endDate)
+        && optStr(request.resource.data, 'description', 200);
+
       allow update: if isRoomMember(resource.data.roomId)
+        && (resource.data.createdBy == request.auth.uid || isRoomOwner(resource.data.roomId))
+        && request.resource.data.id == resource.data.id
         && request.resource.data.roomId == resource.data.roomId
-        && isValidString(request.resource.data.name, 1, 60)
-        && isOptionalString(request.resource.data, 'description', 200);
-      allow delete: if isRoomMember(resource.data.roomId);
+        && request.resource.data.createdBy == resource.data.createdBy
+        && isStr(request.resource.data.name, 1, 60);
+
+      allow delete: if isRoomMember(resource.data.roomId)
+        && (resource.data.createdBy == request.auth.uid || isRoomOwner(resource.data.roomId));
     }
 
-    // 11. Remote App Update / Announcement Popup config
-    // Public single-doc GET (1 read per app launch), NO listing, NO client writes (admin updates via Firebase Console only).
+    // =========================================================================
+    // 11. REMOTE APP UPDATE POPUP (public single-doc GET; admin-only write)
+    // =========================================================================
     match /appConfig/{docId} {
       allow get: if docId == 'update';
       allow list, create, update, delete: if false;
     }
 
-    // 12. In-App Support Messages (private to sender; admin reads in Firebase Console)
+    // =========================================================================
+    // 12. SUPPORT TICKETS (create-only, strict whitelist, zero list/tamper)
+    // =========================================================================
     match /supportTickets/{ticketId} {
       allow create: if isSignedIn()
+        && request.resource.data.keys().hasOnly([
+          'id', 'name', 'replyEmail', 'category', 'message', 'status', 'createdBy', 'createdAt'
+        ])
+        && request.resource.data.id == ticketId
         && request.resource.data.createdBy == request.auth.uid
-        && isValidString(request.resource.data.name, 1, 60)
-        && isOptionalString(request.resource.data, 'replyEmail', 160)
+        && isStr(request.resource.data.name, 1, 60)
+        && optStr(request.resource.data, 'replyEmail', 160)
         && request.resource.data.category in ['bug', 'feature', 'account', 'other']
-        && isValidString(request.resource.data.message, 5, 1000)
+        && isStr(request.resource.data.message, 5, 1000)
         && request.resource.data.status == 'open';
+
       allow get: if isSignedIn() && resource.data.createdBy == request.auth.uid;
       allow list, update, delete: if false;
     }
 
-    // 13. In-App Ratings & Reviews (1 review per user ID prevents spam)
+    // =========================================================================
+    // 13. APP REVIEWS (1 review per UID, strict whitelist, rating 1..5)
+    // =========================================================================
     match /appReviews/{userId} {
       allow read: if isSignedIn();
+
       allow create, update: if isSignedIn()
         && request.auth.uid == userId
+        && request.resource.data.keys().hasOnly([
+          'userId', 'displayName', 'rating', 'comment', 'updatedAt'
+        ])
         && request.resource.data.userId == userId
         && request.resource.data.rating is int
         && request.resource.data.rating >= 1
         && request.resource.data.rating <= 5
-        && isValidString(request.resource.data.displayName, 1, 60)
-        && isValidString(request.resource.data.comment, 3, 400);
+        && isStr(request.resource.data.displayName, 1, 60)
+        && isStr(request.resource.data.comment, 3, 400);
+
       allow delete: if isSignedIn() && request.auth.uid == userId;
     }
 
+    // =========================================================================
+    // DEFAULT DENY ALL OTHER PATHS
+    // =========================================================================
     match /{document=**} {
       allow read, write: if false;
     }

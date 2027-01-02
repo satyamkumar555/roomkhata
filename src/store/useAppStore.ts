@@ -558,7 +558,7 @@ export const useAppStore = create<AppState>((set, get) => {
               updatedMember as unknown as Record<string, unknown>
             );
             const activeRoom = get().rooms.find((r) => r.id === get().activeRoomId);
-            if (activeRoom) {
+            if (activeRoom && activeRoom.ownerId === user.uid) {
               const nextMembers = get().members.map((m) =>
                 m.id === updatedMember.id ? updatedMember : m
               );
@@ -830,6 +830,10 @@ export const useAppStore = create<AppState>((set, get) => {
       const roomId = get().activeRoomId;
       const room = get().rooms.find((r) => r.id === roomId);
       if (!user || !roomId || !room) return null;
+      if (room.ownerId !== user.uid) {
+        get().addToast('Only the room host can add offline members', 'error');
+        return null;
+      }
 
       const trimmed = displayName.trim();
       if (!trimmed) return null;
@@ -864,13 +868,14 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     updateMemberProfile: async (memberId, patch) => {
+      const user = get().user;
       const existing = get().members.find((m) => m.id === memberId);
-      if (!existing) return;
+      if (!existing || !user) return;
       const updated: RoomMember = { ...existing, ...patch, updatedAt: nowIso() };
       try {
         await upsertDoc('roomMembers', updated.id, updated as unknown as Record<string, unknown>);
         const room = get().rooms.find((r) => r.id === existing.roomId);
-        if (room) {
+        if (room && room.ownerId === user.uid) {
           await updateInvitePreview(
             room,
             get().members.map((m) => (m.id === memberId ? updated : m))

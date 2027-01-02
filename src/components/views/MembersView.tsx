@@ -101,14 +101,16 @@ export function MembersView() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setAddOpen(true)}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold shadow-sm transition-colors"
-        >
-          <UserPlus className="w-4 h-4" />
-          Add Offline Member
-        </button>
+        {isOwner && (
+          <button
+            type="button"
+            onClick={() => setAddOpen(true)}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-sm font-semibold shadow-sm transition-colors"
+          >
+            <UserPlus className="w-4 h-4" />
+            Add Offline Member
+          </button>
+        )}
       </div>
 
       {/* Invite Code Card */}
