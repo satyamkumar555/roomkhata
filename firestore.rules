@@ -269,6 +269,33 @@ service cloud.firestore {
       allow list, create, update, delete: if false;
     }
 
+    // 12. In-App Support Messages (private to sender; admin reads in Firebase Console)
+    match /supportTickets/{ticketId} {
+      allow create: if isSignedIn()
+        && request.resource.data.createdBy == request.auth.uid
+        && isValidString(request.resource.data.name, 1, 60)
+        && isOptionalString(request.resource.data, 'replyEmail', 160)
+        && request.resource.data.category in ['bug', 'feature', 'account', 'other']
+        && isValidString(request.resource.data.message, 5, 1000)
+        && request.resource.data.status == 'open';
+      allow get: if isSignedIn() && resource.data.createdBy == request.auth.uid;
+      allow list, update, delete: if false;
+    }
+
+    // 13. In-App Ratings & Reviews (1 review per user ID prevents spam)
+    match /appReviews/{userId} {
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn()
+        && request.auth.uid == userId
+        && request.resource.data.userId == userId
+        && request.resource.data.rating is int
+        && request.resource.data.rating >= 1
+        && request.resource.data.rating <= 5
+        && isValidString(request.resource.data.displayName, 1, 60)
+        && isValidString(request.resource.data.comment, 3, 400);
+      allow delete: if isSignedIn() && request.auth.uid == userId;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }
